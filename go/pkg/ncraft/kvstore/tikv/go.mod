@@ -3,7 +3,7 @@ module github.com/ncraft-io/ncraft/go/pkg/ncraft/kvstore/tikv
 go 1.26.0
 
 require (
-	github.com/ncraft-io/ncraft/go v0.0.0-20261229131439-f1613e0b4a8e
+	github.com/ncraft-io/ncraft/go v0.0.0-20261229223720-f27eec93ed9b
 	github.com/stretchr/testify v1.12.1
 	github.com/tikv/client-go/v2 v2.0.7
 )
@@ -35,7 +35,7 @@ require (
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee // indirect
-	github.com/mojo-lang/mojo/go v0.1.1-0.20261229130435-53d313504275 // indirect
+	github.com/mojo-lang/mojo/go v0.1.1-0.20261229223559-36be8e54cc24 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/opentracing/opentracing-go v1.2.0 // indirect
 	github.com/pingcap/errors v0.11.5-0.20211224045212-9687c2b0f87c // indirect
