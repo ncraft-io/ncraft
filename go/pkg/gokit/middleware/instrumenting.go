@@ -43,13 +43,8 @@ func InstrumentingStatus(counter metrics.Counter) endpoint.Middleware {
 	}
 }
 
-func getAccessKey(ctx context.Context) string {
-	var ret string
-	if accessKey, ok := ctx.Value("access_key").(string); ok {
-		ret = accessKey
-	}
-	return ret
-}
+// Keep the legacy metric schema without exposing credentials or unbounded labels.
+func getAccessKey(context.Context) string { return "" }
 
 func getCount(request interface{}) float64 {
 	if r, ok := request.(counter.BatchRequest); ok {

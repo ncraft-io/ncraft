@@ -458,8 +458,8 @@ github.com/modern-go/reflect2 v1.0.1/go.mod h1:bx2lNnkwVCuqBIxFjflWJWanXIb3Rllmb
 github.com/modern-go/reflect2 v1.0.2/go.mod h1:yWuevngMOJpCy52FWWMvUC8ws7m/LJsjYzDa0/r8luk=
 github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee h1:W5t00kpgFdJifH4BDsTlE89Zl93FEloxaWZfGcifgq8=
 github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee/go.mod h1:yWuevngMOJpCy52FWWMvUC8ws7m/LJsjYzDa0/r8luk=
-github.com/mojo-lang/mojo/go v0.0.0-20260916062139-c72bd9775f54 h1:dc1ZkfRiIpymPU1Q7EyG0OQiz8W324BnFqFK7wMLbo8=
-github.com/mojo-lang/mojo/go v0.0.0-20260916062139-c72bd9775f54/go.mod h1:blKKoEl9n/Y5xiMpwAUO3S6CDGvAexB5q3gRXmPcp0I=
+github.com/mojo-lang/mojo/go v0.1.1-0.20261229090811-d4a335912171 h1:I3Vziqk3LyXLfKKf00WViy7ytyQ6skIM0x3R2Mqk/XU=
+github.com/mojo-lang/mojo/go v0.1.1-0.20261229090811-d4a335912171/go.mod h1:LMdH7E9/s8MxAnK/169spTuyRZnvzG+L+1sK92V89H0=
 github.com/mr-tron/base58 v1.3.0 h1:K6Y13R2h+dku0wOqKtecgRnBUBPrZzLZy5aIj8lCcJI=
 github.com/mr-tron/base58 v1.3.0/go.mod h1:2BuubE67DCSWwVfx37JWNG8emOC0sHEU4/HpcYgCLX8=
 github.com/muesli/cancelreader v0.2.2 h1:3I4Kt4BQjOR54NavqnDogx/MIoWBFa0StPA8ELUXHmA=
