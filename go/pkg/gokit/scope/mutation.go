@@ -60,17 +60,23 @@ func ScalarValue(kind string, raw any) (Value, error) {
 }
 
 func (p *Plan) fetch(tx *gorm.DB, table, id string) (Facts, error) {
+	s := sqlQuery{pg: tx.Dialector.Name() == "postgres"}
 	var selectCols []string
 	for _, k := range p.columns {
 		x := "src.\"" + p.fields[k].Column + "\""
-		selectCols = append(selectCols, "CASE WHEN "+x+" IS NULL THEN 0 WHEN "+validColumn(p.fields[k], x)+" THEN 1 ELSE -1 END", x)
+		selectCols = append(selectCols, "CASE WHEN "+x+" IS NULL THEN 0 WHEN "+s.valid(p.fields[k], x)+" THEN 1 ELSE -1 END", x)
 	}
 	vs := make([]any, len(selectCols))
 	dest := make([]any, len(vs))
 	for i := range vs {
 		dest[i] = &vs[i]
 	}
-	stmt := "SELECT " + strings.Join(selectCols, ",") + " FROM main.\"" + table + "\" src WHERE +src.id COLLATE BINARY=?"
+	stmt := "SELECT " + strings.Join(selectCols, ",") + " FROM " + s.source(table) + " src WHERE "
+	if s.pg {
+		stmt += `src.id COLLATE "C"=? FOR UPDATE`
+	} else {
+		stmt += "+src.id COLLATE BINARY=?"
+	}
 	if err := tx.Raw(stmt, id).Row().Scan(dest...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrDenied
@@ -154,13 +160,19 @@ func (p *Plan) Mutate(tx *gorm.DB, table string, change Mutation, guard Mutation
 	if p == nil || p.digest == "" || !identifier.MatchString(table) || change.ID == "" || len(change.Patch) == 0 || len(change.Patch) > 128 {
 		return ErrInvalid
 	}
-	if tx == nil || tx.Config == nil || tx.Dialector == nil || tx.Dialector.Name() != "sqlite" || tx.DryRun || guard == nil {
+	if tx == nil || tx.Config == nil || tx.Dialector == nil || (tx.Dialector.Name() != "sqlite" && tx.Dialector.Name() != "postgres") || tx.DryRun || guard == nil {
 		return ErrUnsupported
 	}
 	if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); !ok {
 		return ErrUnsupported
 	}
 	tx = tx.Session(&gorm.Session{NewDB: true, Logger: logger.Discard})
+	dialect := sqlQuery{pg: tx.Dialector.Name() == "postgres"}
+	if dialect.pg {
+		if err := CheckPostgres(tx, table, p.fields, true); err != nil {
+			return err
+		}
+	}
 	if f := p.fields["id"]; f.Column != "id" || f.Many || f.Type != "string" {
 		return ErrUnsupported
 	}
@@ -249,12 +261,18 @@ func (p *Plan) Mutate(tx *gorm.DB, table string, change Mutation, guard Mutation
 		names[i] = "\"" + k + "\""
 		args[i] = changes[k]
 	}
-	target := "main.\"" + table + "\""
+	target := dialect.source(table)
 	var stmt string
 	if change.Create {
+		if dialect.pg {
+			target = strings.TrimPrefix(target, "ONLY ")
+		}
 		stmt = "INSERT INTO " + target + " (" + strings.Join(names, ",") + ") VALUES (" + strings.Repeat("?,", len(cols)-1) + "?) ON CONFLICT(id) DO NOTHING"
 	} else {
 		stmt = "UPDATE " + target + " SET " + strings.Join(names, "=?,") + "=? WHERE +id COLLATE BINARY=? AND revision=?"
+		if dialect.pg {
+			stmt = "UPDATE " + target + " SET " + strings.Join(names, "=?,") + "=? WHERE " + `id COLLATE "C"=? AND revision=?`
+		}
 		args = append(args, change.ID, change.Revision)
 	}
 	res := tx.Exec(stmt, args...)

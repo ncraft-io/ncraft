@@ -40,6 +40,8 @@ type Decision struct {
 	Contract string
 	Target   Target
 	Object   Object
+	Source   Object
+	Region   Region
 	// Version of the subject, authority and record bound to this request.
 	Revision string
 }
@@ -100,14 +102,28 @@ func Read(ctx context.Context, d Decision, current Resolve, open Open) ([]byte, 
 	if err := verify(BeforeOpen); err != nil {
 		return nil, err
 	}
-	r, err := open(ctx, d.Object)
+	source := d.Object
+	dynamic := d.Region != (Region{}) || d.Source != (Object{})
+	if dynamic {
+		if !d.Region.Valid() || d.Target.Purpose != Preview || !d.Source.Valid() || d.Source.SHA256 == d.Object.SHA256 || d.Object.MediaType != "image/png" {
+			return nil, core.NewPermissionDeniedError("invalid preview decision")
+		}
+		source = d.Source
+	}
+	r, err := open(ctx, source)
 	if err != nil || r == nil {
 		return nil, core.NewUnavailableError("file unavailable")
 	}
-	data, err := io.ReadAll(io.LimitReader(r, d.Object.Size+1))
+	data, err := io.ReadAll(io.LimitReader(r, source.Size+1))
 	closed := r.Close()
-	if err != nil || closed != nil || int64(len(data)) != d.Object.Size || fmt.Sprintf("%x", sha256.Sum256(data)) != d.Object.SHA256 {
+	if err != nil || closed != nil || int64(len(data)) != source.Size || fmt.Sprintf("%x", sha256.Sum256(data)) != source.SHA256 {
 		return nil, core.NewUnavailableError("file unavailable")
+	}
+	if dynamic {
+		data, err = RenderPreview(data, source.MediaType, d.Region)
+		if err != nil || int64(len(data)) != d.Object.Size || fmt.Sprintf("%x", sha256.Sum256(data)) != d.Object.SHA256 {
+			return nil, core.NewUnavailableError("file unavailable")
+		}
 	}
 	if err := verify(BeforeDelivery); err != nil {
 		return nil, err

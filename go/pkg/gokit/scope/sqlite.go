@@ -12,18 +12,19 @@ import (
 
 // Only names in the trusted schema are ever quoted as identifiers. Client
 // selectors become precomputed cN aliases, never SQL text.
-type sqliteQuery struct {
+type sqlQuery struct {
+	pg bool
 	*Plan
 	columns map[string]string
 	args    []any
 }
 
-func (s *sqliteQuery) param(v any) string {
+func (s *sqlQuery) param(v any) string {
 	s.args = append(s.args, v)
 	return "?"
 }
 
-func (s *sqliteQuery) operand(o *Operand) string {
+func (s *sqlQuery) operand(o *Operand) string {
 	var v Value
 	switch {
 	case o.Constant != nil:
@@ -34,18 +35,27 @@ func (s *sqliteQuery) operand(o *Operand) string {
 		v = s.facts[o.Key]
 	}
 	if !v.Many {
+		if s.pg {
+			return "CAST(" + s.param(v.native()) + " AS " + pgScalar(v.Type) + ")"
+		}
 		return s.param(v.native())
 	}
 	// Typed, normalized primitives only. A set occupies one parameter.
 	b, _ := jsoniter.Marshal(v.native())
+	if s.pg {
+		return "CAST(" + s.param(string(b)) + " AS jsonb)"
+	}
 	return s.param(string(b))
 }
 
 var operators = map[string]string{"eq": "=", "ne": "<>", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 
-func (s *sqliteQuery) condition(e *Expr) string {
+func (s *sqlQuery) condition(e *Expr) string {
 	if e == nil {
-		return "1"
+		return "TRUE"
+	}
+	if s.pg && e.Op != "and" && e.Op != "or" && e.Op != "not" {
+		return s.pgCondition(e)
 	}
 	switch e.Op {
 	case "not":
@@ -123,12 +133,12 @@ func validColumn(f Field, x string) string {
 
 func anyOf(exprs []string) string {
 	if len(exprs) == 0 {
-		return "0"
+		return "FALSE"
 	}
 	return "(" + strings.Join(exprs, " OR ") + ")"
 }
 
-func (s *sqliteQuery) matches(use func(Rule) bool) string {
+func (s *sqlQuery) matches(use func(Rule) bool) string {
 	var terms []string
 	for i, r := range s.rules {
 		if use(r) {
@@ -140,7 +150,7 @@ func (s *sqliteQuery) matches(use func(Rule) bool) string {
 
 // Field mode is 0 (hidden), 1 (masked), or 2 (clear). Each rN is the
 // condition of a single policy rule evaluated against this exact row.
-func (s *sqliteQuery) mode(k string) string {
+func (s *sqlQuery) mode(k string) string {
 	hidden := s.matches(func(r Rule) bool {
 		return slices.Contains(r.Hide, k) || r.Deny && (slices.Contains(r.Read, k) || slices.Contains(r.Mask, k))
 	})
@@ -149,9 +159,9 @@ func (s *sqliteQuery) mode(k string) string {
 	return "CASE WHEN " + hidden + " THEN 0 WHEN " + mask + " THEN 1 WHEN " + read + " THEN 2 ELSE 0 END"
 }
 
-func (s *sqliteQuery) modeKey(key string) string { return "p" + s.columns[key][1:] }
+func (s *sqlQuery) modeKey(key string) string { return "p" + s.columns[key][1:] }
 
-func (s *sqliteQuery) cte(table string, q Query) string {
+func (s *sqlQuery) cte(table string, q Query) string {
 	var columns, guards, expressions, modes, visible []string
 	// Caller-supplied selectors cannot bypass the type guard by omitting the
 	// corresponding field from the projection.
@@ -166,9 +176,13 @@ func (s *sqliteQuery) cte(table string, q Query) string {
 		f := s.fields[k]
 		c := "c" + strconv.Itoa(i)
 		s.columns[k] = c
-		columns = append(columns, `src."`+f.Column+`" AS `+c)
+		column := `src."` + f.Column + `"`
+		if s.pg && !f.Many && pgScalar(f.Type) == "text" {
+			column += ` COLLATE "C"`
+		}
+		columns = append(columns, column+" AS "+c)
 		if s.dependencies[k] || required[k] {
-			guards = append(guards, validColumn(f, c))
+			guards = append(guards, s.valid(f, c))
 		}
 		mode := s.modeKey(k)
 		expr := s.mode(k)
@@ -191,18 +205,18 @@ func (s *sqliteQuery) cte(table string, q Query) string {
 	reject := s.matches(func(r Rule) bool { return r.Deny && r.empty() })
 	// All referenced facts are checked before any disjunction, negation or
 	// unrelated grant. A row with missing facts is excluded even from counts.
-	guard := "1"
+	guard := "TRUE"
 	if len(guards) > 0 {
 		guard = strings.Join(guards, " AND ")
 	}
-	return `WITH source_data AS (SELECT ` + strings.Join(columns, ",") + ` FROM main."` + table + `" src),
+	return `WITH source_data AS (SELECT ` + strings.Join(columns, ",") + ` FROM ` + s.source(table) + ` src),
  valid AS MATERIALIZED (SELECT * FROM source_data WHERE ` + guard + `),
  matched AS MATERIALIZED (SELECT *,` + strings.Join(expressions, ",") + ` FROM valid),
  permitted AS (SELECT *,` + strings.Join(modes, ",") + ` FROM matched WHERE NOT ` + reject + `),
  visible AS (SELECT * FROM permitted WHERE ` + anyOf(visible) + `) `
 }
 
-func (s *sqliteQuery) capability(k string, sort bool) (string, error) {
+func (s *sqlQuery) capability(k string, sort bool) (string, error) {
 	f := s.fields[k]
 	if f.Column == "" || f.Many {
 		return "", ErrDenied
@@ -214,7 +228,7 @@ func (s *sqliteQuery) capability(k string, sort bool) (string, error) {
 		return slices.Contains(r.Filter, k)
 	}
 	allow := s.matches(func(r Rule) bool { return !r.Deny && has(r) })
-	if allow == "0" {
+	if allow == "FALSE" {
 		return "", ErrDenied
 	}
 	deny := s.matches(func(r Rule) bool { return r.Deny && has(r) })
@@ -226,10 +240,10 @@ type selection struct {
 	args                []any
 }
 
-func (s *sqliteQuery) selectRows(q Query) (selection, error) {
+func (s *sqlQuery) selectRows(q Query) (selection, error) {
 	var out selection
 	var checks, order []string
-	where := []string{"1"}
+	where := []string{"TRUE"}
 	id := s.fields[q.IDKey]
 	if id.Column == "" || id.Many || id.Type != "string" && id.Type != "integer" {
 		return out, ErrInvalid
@@ -252,9 +266,9 @@ func (s *sqliteQuery) selectRows(q Query) (selection, error) {
 			out.args = append(out.args, n.native())
 		}
 		if len(ids) == 0 {
-			where = append(where, "0")
+			where = append(where, "FALSE")
 		} else {
-			where = append(where, "+"+s.columns[q.IDKey]+" COLLATE BINARY IN ("+strings.Join(ids, ",")+")")
+			where = append(where, s.compare(q.IDKey)+" IN ("+strings.Join(ids, ",")+")")
 		}
 	}
 	for _, filter := range q.Filters {
@@ -268,7 +282,7 @@ func (s *sqliteQuery) selectRows(q Query) (selection, error) {
 		if err != nil || !comparable(f.Type, filter.Op) {
 			return out, ErrInvalid
 		}
-		where = append(where, "+"+s.columns[filter.Key]+" COLLATE BINARY "+operators[filter.Op]+" ?")
+		where = append(where, s.compare(filter.Key)+" "+operators[filter.Op]+" ?")
 		out.args = append(out.args, n.native())
 	}
 	for _, o := range q.Order {
@@ -281,9 +295,9 @@ func (s *sqliteQuery) selectRows(q Query) (selection, error) {
 		if o.Desc {
 			dir = " DESC"
 		}
-		order = append(order, "+"+s.columns[o.Key]+" COLLATE BINARY"+dir)
+		order = append(order, s.compare(o.Key)+dir)
 	}
-	order = append(order, "+"+s.columns[q.IDKey]+" COLLATE BINARY ASC")
+	order = append(order, s.compare(q.IDKey)+" ASC")
 	out.where = " WHERE " + strings.Join(where, " AND ")
 	out.order = " ORDER BY " + strings.Join(order, ",")
 	if len(checks) > 0 {
@@ -292,7 +306,7 @@ func (s *sqliteQuery) selectRows(q Query) (selection, error) {
 	return out, nil
 }
 
-// Query runs on an approved SQLite table, with an application-verified ID
+// Query runs on an approved business table, with an application-verified ID
 // and column mapping. Caller filters only narrow the permitted set. Recheck
 // the authoritative plan after this call and before exposing the result.
 func (p *Plan) Query(db *gorm.DB, table string, q Query) (Result, error) {
@@ -301,13 +315,13 @@ func (p *Plan) Query(db *gorm.DB, table string, q Query) (Result, error) {
 		q.Limit < 0 || q.Limit > 1000 || q.Offset < 0 || q.Offset > 1000000 {
 		return Result{}, ErrInvalid
 	}
-	if db == nil || db.Config == nil || db.Dialector == nil || db.Dialector.Name() != "sqlite" || db.DryRun {
+	if db == nil || db.Config == nil || db.Dialector == nil || (db.Dialector.Name() != "sqlite" && db.Dialector.Name() != "postgres") || db.DryRun {
 		return Result{}, ErrUnsupported
 	}
 	if q.Limit == 0 {
 		q.Limit = 100
 	}
-	s := &sqliteQuery{Plan: p, columns: make(map[string]string)}
+	s := &sqlQuery{Plan: p, pg: db.Dialector.Name() == "postgres", columns: make(map[string]string)}
 	cte := s.cte(table, q)
 	sel, err := s.selectRows(q)
 	if err != nil {
@@ -345,19 +359,24 @@ func (p *Plan) Query(db *gorm.DB, table string, q Query) (Result, error) {
 		}
 		c := s.columns[k]
 		// No hidden or masked value is materialized in an application row.
-		projection = append(projection, "CASE WHEN "+c+" IS NULL THEN 0 WHEN "+mode+"=0 THEN 0 WHEN NOT coalesce("+validColumn(f, c)+",0) THEN -1 ELSE "+mode+" END",
+		projection = append(projection, "CASE WHEN "+c+" IS NULL THEN 0 WHEN "+mode+"=0 THEN 0 WHEN NOT coalesce("+s.valid(f, c)+",FALSE) THEN -1 ELSE "+mode+" END",
 			"CASE WHEN "+mode+"=2 THEN "+c+" END")
 	}
 	var result Result
-	err = db.Session(&gorm.Session{NewDB: true, Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+	err = ReadSnapshot(db.Session(&gorm.Session{NewDB: true, Logger: logger.Discard}), func(tx *gorm.DB) error {
+		if s.pg {
+			if err := CheckPostgres(tx, table, p.fields, false); err != nil {
+				return err
+			}
+		}
 		// Check on the full readable set, before user filters, to avoid testing
 		// hypotheses about rows on which the requested operation is forbidden.
 		if sel.check != "" {
-			var blocked int
+			var blocked bool
 			if err := tx.Raw(cte+"SELECT EXISTS(SELECT 1 FROM visible"+sel.check+")", s.args...).Row().Scan(&blocked); err != nil {
 				return err
 			}
-			if blocked != 0 {
+			if blocked {
 				return ErrDenied
 			}
 		}
@@ -423,6 +442,9 @@ func decodeSQL(f Field, value any) (any, error) {
 			}
 		}
 		return value, nil
+	}
+	if b, ok := value.([]byte); ok {
+		value = string(b)
 	}
 	raw, ok := value.(string)
 	if !ok {

@@ -21,10 +21,10 @@ func (p *Plan) Aggregate(db *gorm.DB, table string, q Query, a Aggregate) ([]map
 	if p == nil || p.digest == "" || !identifier.MatchString(table) || len(q.Filters) > 16 || len(a.Groups) > 8 || len(a.Functions) == 0 || len(a.Functions) > 5 {
 		return nil, ErrInvalid
 	}
-	if db == nil || db.Config == nil || db.Dialector == nil || db.Dialector.Name() != "sqlite" || db.DryRun || q.IDs != nil || q.Export || len(q.Fields)+len(q.Order)+len(q.RequireClear) != 0 || q.Offset != 0 || q.Limit != 0 {
+	if db == nil || db.Config == nil || db.Dialector == nil || (db.Dialector.Name() != "sqlite" && db.Dialector.Name() != "postgres") || db.DryRun || q.IDs != nil || q.Export || len(q.Fields)+len(q.Order)+len(q.RequireClear) != 0 || q.Offset != 0 || q.Limit != 0 {
 		return nil, ErrUnsupported
 	}
-	s := &sqliteQuery{Plan: p, columns: map[string]string{}}
+	s := &sqlQuery{Plan: p, pg: db.Dialector.Name() == "postgres", columns: map[string]string{}}
 	cte := s.cte(table, q)
 	sel, err := s.selectRows(q)
 	if err != nil {
@@ -38,11 +38,11 @@ func (p *Plan) Aggregate(db *gorm.DB, table string, q Query, a Aggregate) ([]map
 		}
 		allow := s.matches(func(r Rule) bool { return !r.Deny && slices.Contains(r.Aggregate, key) })
 		deny := s.matches(func(r Rule) bool { return r.Deny && slices.Contains(r.Aggregate, key) })
-		if allow == "0" {
+		if allow == "FALSE" {
 			return nil, ErrDenied
 		}
 		c := s.columns[key]
-		checks = append(checks, "("+s.modeKey(key)+"=2 AND "+allow+" AND NOT "+deny+" AND ("+c+" IS NULL OR coalesce("+validColumn(f, c)+",0)))")
+		checks = append(checks, "("+s.modeKey(key)+"=2 AND "+allow+" AND NOT "+deny+" AND ("+c+" IS NULL OR coalesce("+s.valid(f, c)+",FALSE)))")
 	}
 	for _, group := range a.Groups {
 		check, err := s.capability(group, false)
@@ -53,7 +53,7 @@ func (p *Plan) Aggregate(db *gorm.DB, table string, q Query, a Aggregate) ([]map
 			return nil, ErrInvalid
 		}
 		checks = append(checks, check)
-		groupBy = append(groupBy, "+"+s.columns[group]+" COLLATE BINARY")
+		groupBy = append(groupBy, s.compare(group))
 		selectList = append(selectList, s.columns[group])
 		keys = append(keys, group)
 	}
@@ -71,7 +71,19 @@ func (p *Plan) Aggregate(db *gorm.DB, table string, q Query, a Aggregate) ([]map
 			return nil, ErrInvalid
 		}
 		keys = append(keys, fun)
-		selectList = append(selectList, fun+"(+"+s.columns[a.Key]+" COLLATE BINARY)")
+		expr := fun + "(" + s.compare(a.Key) + ")"
+		if s.pg {
+			if fun == "avg" {
+				expr += "::float8"
+			}
+			if fun == "sum" && s.fields[a.Key].Type == "integer" {
+				expr += "::bigint"
+			}
+			if s.fields[a.Key].Type == "boolean" && (fun == "min" || fun == "max") {
+				return nil, ErrUnsupported
+			}
+		}
+		selectList = append(selectList, expr)
 	}
 	statement := cte + "SELECT " + strings.Join(selectList, ",") + " FROM visible" + sel.where
 	if len(groupBy) > 0 {
@@ -79,16 +91,21 @@ func (p *Plan) Aggregate(db *gorm.DB, table string, q Query, a Aggregate) ([]map
 		statement += " GROUP BY " + by + " ORDER BY " + by + " LIMIT 1001"
 	}
 	var result []map[string]any
-	err = db.Session(&gorm.Session{NewDB: true, Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+	err = ReadSnapshot(db.Session(&gorm.Session{NewDB: true, Logger: logger.Discard}), func(tx *gorm.DB) error {
+		if s.pg {
+			if err := CheckPostgres(tx, table, p.fields, false); err != nil {
+				return err
+			}
+		}
 		for _, check := range []string{sel.check, " WHERE NOT (" + strings.Join(checks, " AND ") + ")"} {
 			if check == "" {
 				continue
 			}
-			var blocked int
+			var blocked bool
 			if err := tx.Raw(cte+"SELECT EXISTS(SELECT 1 FROM visible"+check+")", s.args...).Row().Scan(&blocked); err != nil {
 				return err
 			}
-			if blocked != 0 {
+			if blocked {
 				return ErrDenied
 			}
 		}
