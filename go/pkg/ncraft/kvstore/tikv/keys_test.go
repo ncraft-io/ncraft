@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/tikv/client-go/rawkv"
+	"github.com/tikv/client-go/v2/rawkv"
 )
 
 type rangeClient struct {
@@ -16,11 +16,11 @@ type rangeClient struct {
 	err        error
 }
 
-func (c *rangeClient) Scan(_ context.Context, start, end []byte, limit int, _ ...rawkv.ScanOption) ([][]byte, [][]byte, error) {
+func (c *rangeClient) Scan(_ context.Context, start, end []byte, limit int, _ ...rawkv.RawOption) ([][]byte, [][]byte, error) {
 	c.start, c.end, c.limit = start, end, limit
 	return [][]byte{[]byte("bucket.a"), []byte("bucket.b")}, [][]byte{[]byte("A"), []byte("B")}, c.err
 }
-func (c *rangeClient) DeleteRange(_ context.Context, start, end []byte) error {
+func (c *rangeClient) DeleteRange(_ context.Context, start, end []byte, _ ...rawkv.RawOption) error {
 	c.start, c.end = start, end
 	return c.err
 }

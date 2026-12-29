@@ -3,21 +3,22 @@ package tikv
 import (
 	"bytes"
 	"context"
+
 	"github.com/ncraft-io/ncraft/go/pkg/ncraft/kvstore"
-	ticonfig "github.com/tikv/client-go/config"
-	"github.com/tikv/client-go/rawkv"
+	ticonfig "github.com/tikv/client-go/v2/config"
+	"github.com/tikv/client-go/v2/rawkv"
 )
 
 type rawClient interface {
 	Close() error
-	Get(context.Context, []byte) ([]byte, error)
-	BatchGet(context.Context, [][]byte) ([][]byte, error)
-	Put(context.Context, []byte, []byte, ...rawkv.PutOption) error
-	BatchPut(context.Context, [][]byte, [][]byte, ...rawkv.PutOption) error
-	Delete(context.Context, []byte) error
-	BatchDelete(context.Context, [][]byte) error
-	Scan(context.Context, []byte, []byte, int, ...rawkv.ScanOption) ([][]byte, [][]byte, error)
-	DeleteRange(context.Context, []byte, []byte) error
+	Get(context.Context, []byte, ...rawkv.RawOption) ([]byte, error)
+	BatchGet(context.Context, [][]byte, ...rawkv.RawOption) ([][]byte, error)
+	Put(context.Context, []byte, []byte, ...rawkv.RawOption) error
+	BatchPut(context.Context, [][]byte, [][]byte, ...rawkv.RawOption) error
+	Delete(context.Context, []byte, ...rawkv.RawOption) error
+	BatchDelete(context.Context, [][]byte, ...rawkv.RawOption) error
+	Scan(context.Context, []byte, []byte, int, ...rawkv.RawOption) ([][]byte, [][]byte, error)
+	DeleteRange(context.Context, []byte, []byte, ...rawkv.RawOption) error
 }
 
 type Store struct {
@@ -48,7 +49,7 @@ type Options struct {
 }
 
 func NewStore(conf Options) (kvstore.KvStore, error) {
-	cli, err := rawkv.NewClient(context.TODO(), conf.Pds, ticonfig.Default())
+	cli, err := rawkv.NewClient(context.TODO(), conf.Pds, ticonfig.DefaultConfig().Security)
 	if err != nil {
 		return nil, err
 	}
