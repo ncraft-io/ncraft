@@ -18,7 +18,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/hashicorp/hcl v1.0.0
 	github.com/json-iterator/go v1.1.12
-	github.com/mojo-lang/mojo/go v0.1.1-0.20261229130435-53d313504275
+	github.com/mojo-lang/mojo/go v0.1.1-0.20261229223559-36be8e54cc24
 	github.com/mr-tron/base58 v1.3.0
 	github.com/nacos-group/nacos-sdk-go/v2 v2.3.5
 	github.com/nats-io/nats.go v1.53.1
