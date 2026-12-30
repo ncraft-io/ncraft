@@ -143,6 +143,10 @@ func (p *Plan) writable(row Facts, change Mutation) error {
 			return ErrDenied
 		}
 	}
+	return p.visibleVersion(row)
+}
+
+func (p *Plan) visibleVersion(row Facts) error {
 	projected, masked, ok, err := p.ProjectDetails(row)
 	if err != nil {
 		return err
@@ -153,38 +157,52 @@ func (p *Plan) writable(row Facts, change Mutation) error {
 	return nil
 }
 
-// Mutate requires an existing application transaction. The owner must roll
-// back on error, recheck the authority before commit and never forward an
-// unfiltered result. No missing update can turn into an insert.
-func (p *Plan) Mutate(tx *gorm.DB, table string, change Mutation, guard MutationGuard) error {
-	if p == nil || p.digest == "" || !identifier.MatchString(table) || change.ID == "" || len(change.Patch) == 0 || len(change.Patch) > 128 {
-		return ErrInvalid
+func (p *Plan) writeTx(tx *gorm.DB, table string) (*gorm.DB, error) {
+	if p == nil || p.digest == "" || !identifier.MatchString(table) {
+		return nil, ErrInvalid
 	}
-	if tx == nil || tx.Config == nil || tx.Dialector == nil || (tx.Dialector.Name() != "sqlite" && tx.Dialector.Name() != "postgres") || tx.DryRun || guard == nil {
-		return ErrUnsupported
+	if tx == nil || tx.Config == nil || tx.Dialector == nil || (tx.Dialector.Name() != "sqlite" && tx.Dialector.Name() != "postgres") || tx.DryRun || tx.Statement == nil {
+		return nil, ErrUnsupported
 	}
 	if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); !ok {
-		return ErrUnsupported
+		return nil, ErrUnsupported
 	}
 	tx = tx.Session(&gorm.Session{NewDB: true, Logger: logger.Discard})
 	dialect := sqlQuery{pg: tx.Dialector.Name() == "postgres"}
 	if dialect.pg {
 		if err := CheckPostgres(tx, table, p.fields, true); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if f := p.fields["id"]; f.Column != "id" || f.Many || f.Type != "string" {
-		return ErrUnsupported
+		return nil, ErrUnsupported
 	}
 	if f := p.fields["revision"]; f.Column != "revision" || f.Many || f.Type != "integer" {
+		return nil, ErrUnsupported
+	}
+	return tx, nil
+}
+
+// Mutate requires an existing application transaction. The owner must roll
+// back on error, recheck the authority before commit and never forward an
+// unfiltered result. No missing update can turn into an insert.
+func (p *Plan) Mutate(tx *gorm.DB, table string, change Mutation, guard MutationGuard) error {
+	if change.ID == "" || len(change.Patch) == 0 || len(change.Patch) > 128 {
+		return ErrInvalid
+	}
+	if guard == nil {
 		return ErrUnsupported
 	}
+	tx, err := p.writeTx(tx, table)
+	if err != nil {
+		return err
+	}
+	dialect := sqlQuery{pg: tx.Dialector.Name() == "postgres"}
 	if change.Revision == math.MaxInt64 || change.Revision < 0 || change.Create != (change.Revision == 0) || !change.Create && len(change.Initial) > 0 {
 		return ErrInvalid
 	}
 	var before Facts
 	if !change.Create {
-		var err error
 		before, err = p.fetch(tx, table, change.ID)
 		if err != nil {
 			return err

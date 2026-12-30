@@ -25,7 +25,7 @@ var (
 // Capabilities lists the operations this executor can enforce. Deployments
 // compare this with their generated data requirements before accepting calls.
 func Capabilities() []string {
-	return []string{"aggregate", "count", "create", "export", "fields", "filter", "mask", "rows", "sort", "update"}
+	return []string{"aggregate", "count", "create", "delete", "export", "fields", "filter", "mask", "rows", "sort", "update"}
 }
 
 // Many distinguishes an explicitly typed empty set from a missing fact. Values
@@ -50,7 +50,7 @@ type Expr struct {
 
 // An allow grants only the named operations on matching rows. Mask grants
 // a fixed, fully redacted representation. Hide takes precedence over Mask.
-// A deny with no field lists removes the entire matching row.
+// A deny with no named operations removes the entire matching row.
 type Rule struct {
 	Deny      bool     `json:"deny"`
 	When      *Expr    `json:"when,omitempty"`
@@ -61,6 +61,7 @@ type Rule struct {
 	Sort      []string `json:"sort,omitempty"`
 	Create    []string `json:"create,omitempty"`
 	Update    []string `json:"update,omitempty"`
+	Delete    bool     `json:"delete,omitempty"`
 	Export    []string `json:"export,omitempty"`
 	Aggregate []string `json:"aggregate,omitempty"`
 }
@@ -219,7 +220,7 @@ func validate(schema Schema, rules []Rule) (*Plan, error) {
 }
 
 func (r Rule) empty() bool {
-	return len(r.Read)+len(r.Mask)+len(r.Hide)+len(r.Filter)+len(r.Sort)+len(r.Create)+len(r.Update)+len(r.Export)+len(r.Aggregate) == 0
+	return !r.Delete && len(r.Read)+len(r.Mask)+len(r.Hide)+len(r.Filter)+len(r.Sort)+len(r.Create)+len(r.Update)+len(r.Export)+len(r.Aggregate) == 0
 }
 
 // expression validates the entire tree before evaluation. This includes
